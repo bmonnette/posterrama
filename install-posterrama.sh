@@ -28,7 +28,11 @@ TAG="${TAG:-main}"
 REPO="${REPO:-https://github.com/bmonnette/posterrama.git}"
 SKIP_APT="${SKIP_APT:-false}"
 SKIP_STARTUP="${SKIP_STARTUP:-false}"
-export PM2_HOME="$APP_DIR/.pm2"
+# NOT exported: a root-run `pm2` that sees PM2_HOME spawns a root God Daemon
+# owning the app's PM2_HOME. Every later `sudo -u $APP_USER pm2 ...` then talks
+# to that root daemon, the app runs as root, and its logs become root-owned -
+# which makes the next boot fail with EACCES. Pass it explicitly instead.
+PM2_HOME="$APP_DIR/.pm2"
 
 say()  { echo -e "\033[1;34m==>\033[0m $*"; }
 ok()   { echo -e "\033[0;32m  ok\033[0m $*"; }
@@ -116,6 +120,96 @@ ok "dependencies installed"
 # ---------------------------------------------------------------- pm2
 say "Setting up PM2"
 command -v pm2 >/dev/null 2>&1 || npm install -g pm2 --loglevel=error >/dev/null
+ok "pm2 $(env -u PM2_HOME pm2 -v 2>/dev/null)"
+
+# The app reads SERVER_PORT; without this APP_PORT would only affect our checks.
+if [ ! -f "$APP_DIR/.env" ]; then
+    echo "SERVER_PORT=$APP_PORT" > "$APP_DIR/.env"
+    chown "$APP_USER:$APP_USER" "$APP_DIR/.env"
+    chmod 600 "$APP_DIR/.env"
+fi
+
+# Pre-create every directory the app writes to, owned by the service user.
+# If any of these get created later by a root-run process, the app dies with
+# EACCES on an unhandled error event and crash-loops rather than degrading.
+mkdir -p "$APP_DIR"/logs "$APP_DIR"/sessions "$APP_DIR"/cache \
+         "$APP_DIR"/image_cache "$APP_DIR"/media "$PM2_HOME"
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+
+sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" bash -lc "cd '$APP_DIR' && pm2 start ecosystem.config.js"
+
+# Boot service. We write the unit ourselves rather than using `pm2 startup`:
+# that command runs as root and, via --hp, writes into $APP_DIR/.pm2 as root,
+# leaving root-owned log files that make the NEXT boot fail with EACCES.
+# This unit also starts from ecosystem.config.js instead of `pm2 resurrect`,
+# so boot does not depend on a dump file being present and current.
+if [ "$SKIP_STARTUP" != "true" ] && [ -d /run/systemd/system ]; then
+    PM2_BIN=$(command -v pm2)
+    UNIT="/etc/systemd/system/posterrama.service"
+
+    # Retire any unit left by a previous pm2-startup-based install.
+    if systemctl list-unit-files "pm2-$APP_USER.service" >/dev/null 2>&1; then
+        systemctl disable --now "pm2-$APP_USER" >/dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/pm2-$APP_USER.service"
+        rm -rf "/etc/systemd/system/pm2-$APP_USER.service.d"
+    fi
+
+    cat > "$UNIT" <<EOF
+[Unit]
+Description=Posterrama
+Documentation=https://github.com/bmonnette/posterrama
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=$APP_USER
+Group=$APP_USER
+WorkingDirectory=$APP_DIR
+Environment=PM2_HOME=$PM2_HOME
+PIDFile=$PM2_HOME/pm2.pid
+ExecStart=$PM2_BIN start ecosystem.config.js
+ExecReload=$PM2_BIN reload ecosystem.config.js
+ExecStop=$PM2_BIN kill
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable posterrama >/dev/null 2>&1
+    ok "boot service posterrama.service enabled, runs as $APP_USER"
+else
+    echo "  note: no systemd detected; skipping boot service"
+fi
+
+# Final ownership sweep. Anything created by a root-run step above (pm2 included)
+# gets handed back to the service user, or the next boot fails with EACCES.
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+ok "ownership normalised to $APP_USER"
+
+# ---------------------------------------------------------------- verify source
+say "Checking the source carries both fixes"
+grep -q 'upgradeInsecureRequests' "$APP_DIR/middleware/index.js" \
+    || die "Checkout lacks the CSP fix - wrong repo or branch? ($REPO $TAG)"
+grep -q 'sessionsDisplayAuth' "$APP_DIR/server.js" \
+    || die "Checkout lacks the sessions fix - wrong repo or branch? ($REPO $TAG)"
+( cd "$APP_DIR" && node --check server.js && node --check middleware/index.js ) \
+    || die "source fails syntax check"
+ok "both fixes present, syntax verified"
+
+# ---------------------------------------------------------------- deps
+say "Installing dependencies (production only)"
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+# --omit=dev: puppeteer is a devDependency used only by scripts/test-memory.js and
+# would otherwise download a ~150MB Chrome during install. Runtime deps are complete.
+sudo -u "$APP_USER" -H bash -lc "cd '$APP_DIR' && npm install --omit=dev --no-audit --no-fund --loglevel=error"
+ok "dependencies installed"
+
+# ---------------------------------------------------------------- pm2
+say "Setting up PM2"
+command -v pm2 >/dev/null 2>&1 || npm install -g pm2 --loglevel=error >/dev/null
 ok "pm2 $(pm2 -v 2>/dev/null)"
 
 # The app reads SERVER_PORT; without this APP_PORT would only affect our checks.
@@ -181,10 +275,12 @@ for ep in /api/plex/sessions /api/jellyfin/sessions; do
     ok "$ep -> 200 unauthenticated"
 done
 
-# Persist the process list only now that the app is verified healthy, so a
-# reboot resurrects a known-good state rather than a crashing one.
-sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" pm2 save >/dev/null
-ok "process list saved for boot"
+procuser=$(ps -eo user:32,args | grep "[n]ode server.js" | awk '{print $1}' | head -1)
+if [ -n "$procuser" ] && [ "$procuser" != "$APP_USER" ]; then
+    die "app is running as '$procuser', not '$APP_USER' - a root PM2 daemon has taken over
+     \$PM2_HOME. Run: pkill -f 'PM2 v' ; chown -R $APP_USER:$APP_USER $APP_DIR ; re-run this script."
+fi
+ok "app process runs as ${procuser:-$APP_USER}"
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 cat <<EOF
@@ -195,7 +291,7 @@ Posterrama installed from $REPO ($TAG).
   Setup:  http://${IP:-<server-ip>}:$APP_PORT/admin/setup
   Dir:    $APP_DIR      User: $APP_USER
   Logs:   sudo -u $APP_USER PM2_HOME=$PM2_HOME pm2 logs posterrama
-  Restart:sudo -u $APP_USER PM2_HOME=$PM2_HOME pm2 restart posterrama
+  Restart:sudo systemctl restart posterrama
 
 Create the admin account first, then add Plex/Jellyfin in the panel.
 
