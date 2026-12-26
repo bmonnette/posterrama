@@ -125,13 +125,34 @@ if [ ! -f "$APP_DIR/.env" ]; then
     chmod 600 "$APP_DIR/.env"
 fi
 
-mkdir -p "$PM2_HOME"; chown -R "$APP_USER:$APP_USER" "$PM2_HOME"
-sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" bash -lc "cd '$APP_DIR' && pm2 start ecosystem.config.js"
-sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" pm2 save
+# Pre-create every directory the app writes to, owned by the service user.
+# If any of these get created later by a root-run process, the app dies with
+# EACCES on an unhandled error event and crash-loops rather than degrading.
+mkdir -p "$APP_DIR"/logs "$APP_DIR"/sessions "$APP_DIR"/cache \
+         "$APP_DIR"/image_cache "$APP_DIR"/media "$PM2_HOME"
+chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
+sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" bash -lc "cd '$APP_DIR' && pm2 start ecosystem.config.js"
+
+# Boot service. `pm2 startup` can generate a unit that runs as root, which then
+# recreates the app's log directories root-owned and breaks every later boot.
+# Pin the user with a drop-in instead of trusting the generated unit, and run
+# the generator without PM2_HOME inherited from this script's environment.
 if [ "$SKIP_STARTUP" != "true" ] && [ -d /run/systemd/system ]; then
-    pm2 startup systemd -u "$APP_USER" --hp "$APP_DIR" >/dev/null 2>&1 && ok "boot service installed" \
-        || echo "  note: could not install boot service; run: pm2 startup systemd -u $APP_USER --hp $APP_DIR"
+    env -u PM2_HOME pm2 startup systemd -u "$APP_USER" --hp "$APP_DIR" >/dev/null 2>&1 || true
+    mkdir -p "/etc/systemd/system/pm2-$APP_USER.service.d"
+    cat > "/etc/systemd/system/pm2-$APP_USER.service.d/user.conf" <<EOF
+[Service]
+User=$APP_USER
+Group=$APP_USER
+Environment=PM2_HOME=$PM2_HOME
+EOF
+    systemctl daemon-reload
+    if systemctl is-enabled "pm2-$APP_USER" >/dev/null 2>&1; then
+        ok "boot service pm2-$APP_USER enabled, running as $APP_USER"
+    else
+        echo "  note: boot service present but not enabled; run: systemctl enable pm2-$APP_USER"
+    fi
 else
     echo "  note: no systemd detected; skipping boot service"
 fi
@@ -159,6 +180,11 @@ for ep in /api/plex/sessions /api/jellyfin/sessions; do
     [ "$c" = "200" ] || die "$ep returned $c unauthenticated; Now Playing will not work on displays"
     ok "$ep -> 200 unauthenticated"
 done
+
+# Persist the process list only now that the app is verified healthy, so a
+# reboot resurrects a known-good state rather than a crashing one.
+sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" pm2 save >/dev/null
+ok "process list saved for boot"
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 cat <<EOF
