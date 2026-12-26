@@ -24,7 +24,7 @@ set -euo pipefail
 APP_USER="${APP_USER:-posterrama}"
 APP_DIR="${APP_DIR:-/opt/posterrama}"
 APP_PORT="${APP_PORT:-4000}"
-TAG="${TAG:-fixes}"
+TAG="${TAG:-main}"
 REPO="${REPO:-https://github.com/bmonnette/posterrama.git}"
 SKIP_APT="${SKIP_APT:-false}"
 SKIP_STARTUP="${SKIP_STARTUP:-false}"
