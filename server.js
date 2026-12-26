@@ -7140,10 +7140,19 @@ app.post(
  *       503:
  *         description: Sessions poller not initialized
  */
+// Display clients (TVs, kiosks) have no admin session, so the Now Playing sessions
+// endpoints must be readable by them. The cinema display treats a 401 here as
+// "disable Now Playing for 10 minutes", which is why Now Playing silently never
+// appears on real screens while working in an admin browser.
+// Mirrors the existing public /api/devices/:id/preview pattern for display clients.
+// Set SESSIONS_REQUIRE_AUTH=true to restore the previous admin-only behaviour.
+const sessionsDisplayAuth = (req, res, next) =>
+    process.env.SESSIONS_REQUIRE_AUTH === 'true' ? isAuthenticated(req, res, next) : next();
+
 app.get(
     '/api/plex/sessions',
     // @ts-ignore - Express router overload with middleware
-    isAuthenticated,
+    sessionsDisplayAuth,
     asyncHandler(async (req, res) => {
         const poller = global.__posterramaSessionsPoller;
         if (!poller) {
@@ -7317,7 +7326,7 @@ app.get(
 app.get(
     '/api/jellyfin/sessions',
     // @ts-ignore - Express router overload with middleware
-    isAuthenticated,
+    sessionsDisplayAuth,
     asyncHandler(async (req, res) => {
         const poller = global.__posterramaJellyfinSessionsPoller;
         if (!poller) {

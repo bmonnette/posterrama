@@ -18,14 +18,27 @@ function securityMiddleware() {
         contentSecurityPolicy: {
             directives: {
                 defaultSrc: ["'self'"],
-                styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-                fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+                styleSrc: [
+                    "'self'",
+                    "'unsafe-inline'",
+                    'https://fonts.googleapis.com',
+                    'https://cdnjs.cloudflare.com',
+                ],
+                fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdnjs.cloudflare.com'],
                 imgSrc: ["'self'", 'data:', 'https:', 'http:'],
                 scriptSrc: ["'self'", "'unsafe-inline'"],
                 connectSrc: ["'self'"],
                 frameSrc: ["'none'"],
                 objectSrc: ["'none'"],
                 mediaSrc: ["'self'", 'https:', 'http:'],
+                // Helmet enables `upgrade-insecure-requests` by default. On a plain-HTTP
+                // deployment reached by IP (http://192.168.x.x:4000) the browser rewrites
+                // every subresource and fetch() to https://, where nothing is listening,
+                // so the admin/setup page loads unstyled and form submits fail.
+                // Browsers exempt localhost, which is why this never shows up in dev.
+                // Opt in only when the app is actually served over TLS.
+                upgradeInsecureRequests:
+                    process.env.ENABLE_HTTPS_UPGRADE === 'true' ? [] : null,
             },
         },
         crossOriginEmbedderPolicy: false,
