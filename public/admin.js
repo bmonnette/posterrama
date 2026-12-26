@@ -15956,6 +15956,18 @@ window.COLOR_PRESETS = COLOR_PRESETS;
             // Expose globally
             window.createNewProfile = createNewProfile;
 
+            // Wire the two Create Profile buttons. createNewProfile() and its
+            // modal both existed but nothing ever invoked them, so the buttons
+            // were inert. Delegated so it survives any re-render of the panel.
+            document.addEventListener('click', event => {
+                const trigger = event.target.closest(
+                    '#btn-create-profile, #btn-create-profile-empty'
+                );
+                if (!trigger) return;
+                event.preventDefault();
+                createNewProfile();
+            });
+
             async function loadProfiles() {
                 try {
                     const list = await fetchJSON('/api/profiles');
