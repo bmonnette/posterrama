@@ -1,3 +1,35 @@
+> ## About this fork
+>
+> This is a fork of **[Posterrama/posterrama](https://github.com/Posterrama/posterrama)** v3.0.1, modified December 2026.
+>
+> Upstream has had no commits since December 2025. This fork fixes defects that break a
+> standard LAN install, and adds a Debian installer that applies them from the start.
+>
+> **Changes vs upstream**
+>
+> | Fix | Problem it solves |
+> |---|---|
+> | Remove Helmet's default `upgrade-insecure-requests` CSP directive; allow `cdnjs` in `style-src`/`font-src` | Over plain HTTP by IP, browsers rewrote every stylesheet and `fetch()` to `https://`, where nothing listens. The admin setup and login pages rendered unstyled and form submits failed. Browsers exempt `localhost`, so it only affected real users. Re-enable with `ENABLE_HTTPS_UPGRADE=true` when served over TLS. |
+> | Make `/api/plex/sessions` and `/api/jellyfin/sessions` readable by display clients | Both were admin-only. A TV or kiosk got `401`, and `cinema-display.js` then disabled Now Playing polling for 10 minutes, logging only to the browser console — so Now Playing silently never appeared on real screens while working fine in an admin browser. Restore the old behaviour with `SESSIONS_REQUIRE_AUTH=true`. |
+>
+> **Install on Debian 13 (trixie)**
+>
+> ```bash
+> curl -fsSLO https://raw.githubusercontent.com/bmonnette/posterrama/main/install-posterrama.sh
+> sudo bash install-posterrama.sh
+> ```
+>
+> Installs Node 20 from Debian's own repository, creates a dedicated service user, installs
+> under `/opt/posterrama` with PM2, and verifies both fixes are live before reporting success.
+> It refuses to run if the target directory is non-empty or the port is already in use.
+>
+> **Note:** the upstream README below is unchanged, and its quickstart installs *unpatched*
+> upstream code. Use the installer above instead.
+>
+> Licensed GPL-3.0-or-later, as upstream.
+
+---
+
 <div align="center">
   <img src="./public/logo.png" alt="Posterrama Logo" width="96">
   
