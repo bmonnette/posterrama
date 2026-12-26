@@ -120,7 +120,7 @@ ok "dependencies installed"
 # ---------------------------------------------------------------- pm2
 say "Setting up PM2"
 command -v pm2 >/dev/null 2>&1 || npm install -g pm2 --loglevel=error >/dev/null
-ok "pm2 $(env -u PM2_HOME pm2 -v 2>/dev/null)"
+ok "pm2 $(env -u PM2_HOME pm2 -v 2>/dev/null | tail -1)"
 
 # The app reads SERVER_PORT; without this APP_PORT would only affect our checks.
 if [ ! -f "$APP_DIR/.env" ]; then
@@ -188,68 +188,6 @@ fi
 # gets handed back to the service user, or the next boot fails with EACCES.
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 ok "ownership normalised to $APP_USER"
-
-# ---------------------------------------------------------------- verify source
-say "Checking the source carries both fixes"
-grep -q 'upgradeInsecureRequests' "$APP_DIR/middleware/index.js" \
-    || die "Checkout lacks the CSP fix - wrong repo or branch? ($REPO $TAG)"
-grep -q 'sessionsDisplayAuth' "$APP_DIR/server.js" \
-    || die "Checkout lacks the sessions fix - wrong repo or branch? ($REPO $TAG)"
-( cd "$APP_DIR" && node --check server.js && node --check middleware/index.js ) \
-    || die "source fails syntax check"
-ok "both fixes present, syntax verified"
-
-# ---------------------------------------------------------------- deps
-say "Installing dependencies (production only)"
-chown -R "$APP_USER:$APP_USER" "$APP_DIR"
-# --omit=dev: puppeteer is a devDependency used only by scripts/test-memory.js and
-# would otherwise download a ~150MB Chrome during install. Runtime deps are complete.
-sudo -u "$APP_USER" -H bash -lc "cd '$APP_DIR' && npm install --omit=dev --no-audit --no-fund --loglevel=error"
-ok "dependencies installed"
-
-# ---------------------------------------------------------------- pm2
-say "Setting up PM2"
-command -v pm2 >/dev/null 2>&1 || npm install -g pm2 --loglevel=error >/dev/null
-ok "pm2 $(pm2 -v 2>/dev/null)"
-
-# The app reads SERVER_PORT; without this APP_PORT would only affect our checks.
-if [ ! -f "$APP_DIR/.env" ]; then
-    echo "SERVER_PORT=$APP_PORT" > "$APP_DIR/.env"
-    chown "$APP_USER:$APP_USER" "$APP_DIR/.env"
-    chmod 600 "$APP_DIR/.env"
-fi
-
-# Pre-create every directory the app writes to, owned by the service user.
-# If any of these get created later by a root-run process, the app dies with
-# EACCES on an unhandled error event and crash-loops rather than degrading.
-mkdir -p "$APP_DIR"/logs "$APP_DIR"/sessions "$APP_DIR"/cache \
-         "$APP_DIR"/image_cache "$APP_DIR"/media "$PM2_HOME"
-chown -R "$APP_USER:$APP_USER" "$APP_DIR"
-
-sudo -u "$APP_USER" -H PM2_HOME="$PM2_HOME" bash -lc "cd '$APP_DIR' && pm2 start ecosystem.config.js"
-
-# Boot service. `pm2 startup` can generate a unit that runs as root, which then
-# recreates the app's log directories root-owned and breaks every later boot.
-# Pin the user with a drop-in instead of trusting the generated unit, and run
-# the generator without PM2_HOME inherited from this script's environment.
-if [ "$SKIP_STARTUP" != "true" ] && [ -d /run/systemd/system ]; then
-    env -u PM2_HOME pm2 startup systemd -u "$APP_USER" --hp "$APP_DIR" >/dev/null 2>&1 || true
-    mkdir -p "/etc/systemd/system/pm2-$APP_USER.service.d"
-    cat > "/etc/systemd/system/pm2-$APP_USER.service.d/user.conf" <<EOF
-[Service]
-User=$APP_USER
-Group=$APP_USER
-Environment=PM2_HOME=$PM2_HOME
-EOF
-    systemctl daemon-reload
-    if systemctl is-enabled "pm2-$APP_USER" >/dev/null 2>&1; then
-        ok "boot service pm2-$APP_USER enabled, running as $APP_USER"
-    else
-        echo "  note: boot service present but not enabled; run: systemctl enable pm2-$APP_USER"
-    fi
-else
-    echo "  note: no systemd detected; skipping boot service"
-fi
 
 # ---------------------------------------------------------------- verify
 say "Verifying"
